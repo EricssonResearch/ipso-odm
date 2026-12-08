@@ -208,9 +208,16 @@ function translateResources(sdf, objName) {
         ipsoproperty.Type = convertType(null, null, null, sdfresource.sdfRef);
       }
 
-      if ('minimum' in sdfresource && 'maximum' in sdfresource) {
-        ipsoproperty.RangeEnumeration = sdfresource.minimum + ".." +
-          sdfresource.maximum;
+      /* for arrays the range is in "items" since it applies to each element */
+      let rangeSource = (sdfresource.type == 'array' && sdfresource.items) ?
+        sdfresource.items : sdfresource;
+      if ('minimum' in rangeSource && 'maximum' in rangeSource) {
+        ipsoproperty.RangeEnumeration = rangeSource.minimum + ".." +
+          rangeSource.maximum;
+      } else if ('minLength' in rangeSource && 'maxLength' in rangeSource) {
+        /* string length range (oma2sdf maps String ranges to these) */
+        ipsoproperty.RangeEnumeration = rangeSource.minLength + ".." +
+          rangeSource.maxLength;
       } else {
         ipsoproperty.RangeEnumeration = '';
       }

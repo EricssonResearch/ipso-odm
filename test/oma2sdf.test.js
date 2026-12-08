@@ -6,6 +6,40 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const oma2sdf = require('../oma2sdf/oma2sdf');
+const { spawnSync } = require('child_process');
+const os = require('os');
+
+const OMA2SDF_CLI = path.join(__dirname, '..', 'oma2sdf', 'oma2sdf.js');
+
+/* object with one multi-instance resource of the given type and range */
+function multiInstanceXml(type, range, name = 'Test', id = '9999') {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<LWM2M>
+  <Object ObjectType="MODefinition">
+    <Name>${name}</Name>
+    <Description1>Test</Description1>
+    <ObjectID>${id}</ObjectID>
+    <ObjectURN>urn:oma:lwm2m:ext:${id}</ObjectURN>
+    <LWM2MVersion>1.0</LWM2MVersion>
+    <ObjectVersion>1.0</ObjectVersion>
+    <MultipleInstances>Single</MultipleInstances>
+    <Mandatory>Optional</Mandatory>
+    <Resources>
+      <Item ID="5501">
+        <Name>Codes</Name>
+        <Operations>R</Operations>
+        <MultipleInstances>Multiple</MultipleInstances>
+        <Mandatory>Optional</Mandatory>
+        <Type>${type}</Type>
+        <RangeEnumeration>${range}</RangeEnumeration>
+        <Units></Units>
+        <Description>Test codes</Description>
+      </Item>
+    </Resources>
+    <Description2></Description2>
+  </Object>
+</LWM2M>`;
+}
 
 describe('OMA to SDF Converter', function() {
   
@@ -444,6 +478,23 @@ describe('OMA to SDF Converter', function() {
       assert.strictEqual(prop.type, 'integer');
       assert.strictEqual(prop.minimum, 0);
     });
+
+    it('should put range and Unsigned Integer minimum of multi-instance resources in items', function() {
+      const xml = multiInstanceXml('Unsigned Integer', '0..32');
+      const result = oma2sdf.createSdf(xml, false, false);
+      const prop = result.sdfObject.Test.sdfProperty.Codes;
+      assert.strictEqual(prop.type, 'array');
+      assert.deepStrictEqual(prop.items, { type: 'integer', minimum: 0, maximum: 32 });
+      assert(!('minimum' in prop) && !('maximum' in prop), 'Array itself should have no bounds');
+    });
+
+    it('should put string length limits of multi-instance resources in items', function() {
+      const xml = multiInstanceXml('String', '1..64');
+      const result = oma2sdf.createSdf(xml, false, false);
+      const prop = result.sdfObject.Test.sdfProperty.Codes;
+      assert.deepStrictEqual(prop.items, { type: 'string', minLength: 1, maxLength: 64 });
+      assert(!('minLength' in prop) && !('maxLength' in prop), 'Array itself should have no length limits');
+    });
   });
 
 
@@ -511,7 +562,7 @@ describe('OMA to SDF Converter', function() {
     it('should include oma:id for object', function() {
       const xml = fs.readFileSync(path.join(__dirname, '..', 'samples', 'load.xml'), 'utf-8');
       const result = oma2sdf.createSdf(xml, false, false);
-      assert.strictEqual(result.sdfObject.Load['oma:id'], '3322');
+      assert.strictEqual(result.sdfObject.Load['oma:id'], 3322);
     });
 
     it('should include oma:id for resources', function() {
@@ -567,6 +618,67 @@ describe('OMA to SDF Converter', function() {
       const result = oma2sdf.createSdf(xml, false, false);
       const prop = result.sdfObject.Test.sdfProperty.Value;
       assert.strictEqual(prop.readable, false);
+    });
+  });
+
+  describe('Command-line Tool', function() {
+    let tmpDir;
+
+    beforeEach(function() {
+      tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oma2sdf-test-'));
+    });
+
+    afterEach(function() {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    it('should print SDF and exit 0 for a valid file', function() {
+      const res = spawnSync('node', [OMA2SDF_CLI,
+        path.join(__dirname, '..', 'samples', 'load.xml')], { encoding: 'utf-8' });
+      assert.strictEqual(res.status, 0);
+      assert(JSON.parse(res.stdout).sdfObject.Load);
+    });
+
+    it('should print usage and exit 1 without arguments', function() {
+      const res = spawnSync('node', [OMA2SDF_CLI], { encoding: 'utf-8' });
+      assert.strictEqual(res.status, 1);
+      assert.strictEqual(res.stdout, '');
+      assert.match(res.stderr, /Usage:/);
+    });
+
+    it('should exit 1 and report on stderr when conversion fails', function() {
+      const bad = path.join(tmpDir, 'bad.xml');
+      fs.writeFileSync(bad, 'not xml');
+      const res = spawnSync('node', [OMA2SDF_CLI, bad], { encoding: 'utf-8' });
+      assert.strictEqual(res.status, 1);
+      assert.strictEqual(res.stdout, '');
+      assert.match(res.stderr, /Can't convert/);
+    });
+
+    it('should exit 1 in multi-file mode if any file fails', function() {
+      const good = path.join(tmpDir, 'good.xml');
+      const bad = path.join(tmpDir, 'bad.xml');
+      fs.writeFileSync(good, multiInstanceXml('Integer', '0..1'));
+      fs.writeFileSync(bad, 'not xml');
+      const res = spawnSync('node', [OMA2SDF_CLI, good, bad],
+        { cwd: tmpDir, encoding: 'utf-8' });
+      assert.strictEqual(res.status, 1);
+      assert.match(res.stderr, /Can't convert file .*bad\.xml/);
+      assert(fs.existsSync(path.join(tmpDir, 'sdfobject-test.sdf.json')));
+    });
+
+    it('should not overwrite output of an object with the same name', function() {
+      const a = path.join(tmpDir, 'a.xml');
+      const b = path.join(tmpDir, 'b.xml');
+      fs.writeFileSync(a, multiInstanceXml('Integer', '0..1', 'Location', '6'));
+      fs.writeFileSync(b, multiInstanceXml('Integer', '0..1', 'Location', '3336'));
+      const res = spawnSync('node', [OMA2SDF_CLI, a, b],
+        { cwd: tmpDir, encoding: 'utf-8' });
+      assert.strictEqual(res.status, 0);
+      const first = JSON.parse(fs.readFileSync(path.join(tmpDir, 'sdfobject-location.sdf.json')));
+      const second = JSON.parse(fs.readFileSync(path.join(tmpDir, 'sdfobject-location-3336.sdf.json')));
+      assert.strictEqual(first.sdfObject.Location['oma:id'], 6);
+      assert.strictEqual(second.sdfObject.Location['oma:id'], 3336);
     });
   });
 });

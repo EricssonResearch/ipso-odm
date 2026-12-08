@@ -99,5 +99,84 @@ describe('Round-trip Conversion Tests', function() {
 
       assert.deepStrictEqual(convertedIds, originalIds);
     });
+
+    it('should preserve type and range of multi-instance Unsigned Integer resources', function() {
+      const originalXml = `<?xml version="1.0" encoding="UTF-8"?>
+<LWM2M>
+  <Object ObjectType="MODefinition">
+    <Name>Test</Name>
+    <Description1>Test</Description1>
+    <ObjectID>9999</ObjectID>
+    <ObjectURN>urn:oma:lwm2m:ext:9999</ObjectURN>
+    <LWM2MVersion>1.0</LWM2MVersion>
+    <ObjectVersion>1.0</ObjectVersion>
+    <MultipleInstances>Single</MultipleInstances>
+    <Mandatory>Optional</Mandatory>
+    <Resources>
+      <Item ID="16">
+        <Name>Ciphersuite</Name>
+        <Operations>RW</Operations>
+        <MultipleInstances>Multiple</MultipleInstances>
+        <Mandatory>Optional</Mandatory>
+        <Type>Unsigned Integer</Type>
+        <RangeEnumeration>0..65535</RangeEnumeration>
+        <Units></Units>
+        <Description>Ciphersuites</Description>
+      </Item>
+    </Resources>
+    <Description2></Description2>
+  </Object>
+</LWM2M>`;
+
+      const sdf = oma2sdf.createSdf(originalXml, false, false);
+      const convertedXml = sdf2oma.getFormattedXml(sdf);
+      const item = new xmldoc.XmlDocument(convertedXml).childNamed('Object')
+        .childNamed('Resources').childNamed('Item');
+
+      assert.strictEqual(item.childNamed('Type').val, 'Unsigned Integer');
+      assert.strictEqual(item.childNamed('RangeEnumeration').val, '0..65535');
+      assert.strictEqual(item.childNamed('MultipleInstances').val, 'Multiple');
+    });
+
+    ['Single', 'Multiple'].forEach(function(instances) {
+      it('should preserve the length range of ' + instances.toLowerCase() +
+          '-instance String resources', function() {
+        const originalXml = `<?xml version="1.0" encoding="UTF-8"?>
+<LWM2M>
+  <Object ObjectType="MODefinition">
+    <Name>Test</Name>
+    <Description1>Test</Description1>
+    <ObjectID>9999</ObjectID>
+    <ObjectURN>urn:oma:lwm2m:ext:9999</ObjectURN>
+    <LWM2MVersion>1.0</LWM2MVersion>
+    <ObjectVersion>1.0</ObjectVersion>
+    <MultipleInstances>Single</MultipleInstances>
+    <Mandatory>Optional</Mandatory>
+    <Resources>
+      <Item ID="1">
+        <Name>Label</Name>
+        <Operations>RW</Operations>
+        <MultipleInstances>${instances}</MultipleInstances>
+        <Mandatory>Optional</Mandatory>
+        <Type>String</Type>
+        <RangeEnumeration>1..64</RangeEnumeration>
+        <Units></Units>
+        <Description>Labels</Description>
+      </Item>
+    </Resources>
+    <Description2></Description2>
+  </Object>
+</LWM2M>`;
+
+        const sdf = oma2sdf.createSdf(originalXml, false, false);
+        const convertedXml = sdf2oma.getFormattedXml(sdf);
+        const item = new xmldoc.XmlDocument(convertedXml).childNamed('Object')
+          .childNamed('Resources').childNamed('Item');
+
+        assert.strictEqual(item.childNamed('Type').val, 'String');
+        assert.strictEqual(item.childNamed('RangeEnumeration').val, '1..64');
+        assert.strictEqual(item.childNamed('MultipleInstances').val, instances);
+      });
+    });
   });
 });

@@ -41,37 +41,48 @@ const USE_LOCAL_SDFREQ = true;
 exports.createSdf = createSdf;
 
 if (require.main === module) { /* run as stand-alone? */
-  if (process.argv.length == 3) { /* file as command line parameter */
-    var inFile = process.argv[2];
-    fs.readFile(inFile, {encoding: 'utf-8'}, function(err, data) {
+  let inFiles = process.argv.slice(2);
+  if (inFiles.length == 1) { /* file as command line parameter */
+    try {
+      let data = fs.readFileSync(inFiles[0], {encoding: 'utf-8'});
+      let sdf = createSdf(data, READ_COPYR_FROM_FILE);
+      console.log(JSON.stringify(sdf, null, 2));
+    } catch (err) {
+      console.error("Can't convert. " + err);
+      process.exitCode = 1;
+    }
+  }
+  else if (inFiles.length > 1) { /* set of files as parameter */
+    let written = new Set();
+    inFiles.forEach(inFile => {
       try {
+        let data = fs.readFileSync(inFile, {encoding: 'utf-8'});
         let sdf = createSdf(data, READ_COPYR_FROM_FILE);
-        console.log(JSON.stringify(sdf, null, 2));
+        let sdfObjName = Object.getOwnPropertyNames(sdf.sdfObject)[0];
+        let objname = sdfObjName.toLocaleLowerCase();
+        let outFile = SDF_FILE_PREFIX + objname + SDF_FILE_SUFFIX;
+        if (written.has(outFile)) {
+          /* another object with the same name was already written in
+            this run; add the object ID so that neither result is lost */
+          outFile = SDF_FILE_PREFIX + objname + "-" +
+            sdf.sdfObject[sdfObjName]["oma:id"] + SDF_FILE_SUFFIX;
+          console.error("Object name in " + inFile +
+            " already used; writing " + outFile);
+        }
+        written.add(outFile);
+        debug("Outfile: " + outFile);
+        fs.writeFileSync(outFile, JSON.stringify(sdf, null, 2));
       } catch (err) {
-        console.log("Can't convert. " + err);
+        console.error("Can't convert file " + inFile + ". "  + err);
+        process.exitCode = 1;
       }
     });
   }
-  else if (process.argv.length > 3) { /* set of files as parameter */
-  process.argv.slice(2).forEach (inFile => {
-    fs.readFile(inFile, {encoding: 'utf-8'}, function(err, data) {
-      try {
-        let sdf = createSdf(data, READ_COPYR_FROM_FILE);
-        let objname = Object.getOwnPropertyNames(sdf.sdfObject)[0].
-          toLocaleLowerCase();
-        let outFile = SDF_FILE_PREFIX + objname + SDF_FILE_SUFFIX;
-        debug("Outfile: " + outFile);
-        fs.writeFile(outFile, JSON.stringify(sdf, null, 2), err => {
-          if (err) {
-            console.error(err);
-            return;
-          }
-        });
-      } catch (err) {
-        console.log("Can't convert file " + inFile + ". "  + err);
-      }
-      });
-    });
+  else {
+    console.error("Usage: node oma2sdf.js <lwm2m-object.xml> [more.xml ...]\n" +
+      "  One file: SDF to stdout. Several files: one " + SDF_FILE_PREFIX +
+      "<name>" + SDF_FILE_SUFFIX + " each.");
+    process.exitCode = 1;
   }
 }
 
@@ -127,7 +138,7 @@ function createSdf(data, copyrFromFile, licenseFromFile,
   };
 
   if (USE_LWM2M_IDS) {
-    sdfObj[objJSONName]["oma:id"] = objectID;
+    sdfObj[objJSONName]["oma:id"] = parseInt(objectID);
   }
 
   sdf.sdfObject = sdfObj;
@@ -266,6 +277,7 @@ function addResourceType(sdfProp, lwm2mElement) {
   let type;
   let sdfType;
   let sdfRef;
+  let unsigned = false;
 
   if (!typeElement || !typeElement.val) {
     debug("Warning: missing Type element or content in resource " +
@@ -287,7 +299,7 @@ function addResourceType(sdfProp, lwm2mElement) {
       break;
     case "unsigned integer":
       type = "integer";
-      sdfProp.minimum = 0;
+      unsigned = true;
       break;
     case "opaque":
       type = "string";
@@ -320,6 +332,9 @@ function addResourceType(sdfProp, lwm2mElement) {
     if (sdfType) {
       sdfProp.items.sdfType = sdfType;
     }
+    if (unsigned) {
+      sdfProp.items.minimum = 0;
+    }
   } else {
     if (sdfRef) {
       sdfProp.sdfRef = sdfRef;
@@ -330,6 +345,9 @@ function addResourceType(sdfProp, lwm2mElement) {
     if (sdfType) {
       sdfProp.sdfType = sdfType;
     }
+    if (unsigned) {
+      sdfProp.minimum = 0;
+    }
   }
 
 }
@@ -337,12 +355,15 @@ function addResourceType(sdfProp, lwm2mElement) {
 /**
  * Adds "minimum", "maximum", and "unit" SDF element(s) to the given SDF
  * Property element based on information in the given LwM2M schema element.
+ * For multi-instance resources the range applies to each element, so
+ * it goes to "items" of the array.
  * @param {Object} sdfProp The SDF property element
  * @param {XmlElement} lwm2mElement The LwM2M schema element
  */
 function addResourceDetails(sdfProp, lwm2mElement) {
   let lwUnit = lwm2mElement.valueWithPath("Units");
   let lwRange = lwm2mElement.valueWithPath("RangeEnumeration");
+  let rangeTarget = (sdfProp.type === "array") ? sdfProp.items : sdfProp;
 
   if (lwUnit) {
     sdfProp.unit = lwUnit;
@@ -354,11 +375,11 @@ function addResourceDetails(sdfProp, lwm2mElement) {
       let min = JSON.parse(limits[0]);
       let max = JSON.parse(limits[1]);
       if (lwm2mElement.valueWithPath("Type") == "String") {
-        sdfProp.minLength = min;
-        sdfProp.maxLength = max;
+        rangeTarget.minLength = min;
+        rangeTarget.maxLength = max;
       } else {
-        sdfProp.minimum = min;
-        sdfProp.maximum = max;
+        rangeTarget.minimum = min;
+        rangeTarget.maximum = max;
       }
     }
     /* TODO: handle other range types */
